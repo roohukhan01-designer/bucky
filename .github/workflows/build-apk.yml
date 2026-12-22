@@ -1,0 +1,103 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Prepare web assets
+        run: |
+          mkdir -p www
+          cp index.html www/index.html
+
+      - name: Install dependencies and create Android project
+        run: |
+          npm install
+          npx cap add android
+
+      - name: Add native Android classes and dependencies
+        run: |
+          mkdir -p android/app/src/main/java/com/roohu/clouddrive
+          cp ./*.java android/app/src/main/java/com/roohu/clouddrive/
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          s = s.replace(
+              '<application',
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>'
+              '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>'
+              '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>'
+              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
+              '<application android:usesCleartextTraffic="true"',
+              1
+          )
+          view_filter = ('<intent-filter><action android:name="android.intent.action.VIEW"/>'
+                         '<category android:name="android.intent.category.DEFAULT"/>'
+                         '<category android:name="android.intent.category.BROWSABLE"/>'
+                         '<data android:scheme="com.roohu.clouddrive"/></intent-filter>')
+          s = s.replace('</activity>', view_filter + '</activity>', 1)
+          extra = (
+              '<activity android:name=".PlayerActivity" android:exported="false" '
+              'android:theme="@style/Theme.AppCompat.NoActionBar" android:screenOrientation="sensor" '
+              'android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"/>'
+              '<activity android:name=".TeraLoginActivity" android:exported="false" '
+              'android:theme="@style/Theme.AppCompat.NoActionBar" '
+              'android:configChanges="orientation|screenSize|keyboardHidden"/>'
+              '<service android:name=".FastDlService" android:exported="false" '
+              'android:foregroundServiceType="dataSync"/>'
+          )
+          s = s.replace('</application>', extra + '</application>', 1)
+          open(p, 'w').write(s)
+
+          g = 'android/app/build.gradle'
+          t = open(g).read()
+          t = t.replace('dependencies {', '''dependencies {
+              implementation "androidx.appcompat:appcompat:1.7.0"
+              implementation "androidx.media3:media3-exoplayer:1.3.1"
+              implementation "androidx.media3:media3-ui:1.3.1"''', 1)
+          open(g, 'w').write(t)
+          PY
+
+      - name: Use repository debug signing key
+        run: |
+          mkdir -p ~/.android
+          cp debug.keystore ~/.android/debug.keystore
+          echo "SHA1 for Google Cloud:"
+          keytool -list -v -keystore debug.keystore -storepass android | grep SHA1
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoohuCloudPlayer-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
